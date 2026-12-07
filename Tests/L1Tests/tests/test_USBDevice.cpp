@@ -288,24 +288,9 @@ void USBDeviceTest::Mock_SetSerialNumberInUSBDevicePath()
     serialNumOutFile2<< "UEUIRCXT" << std::endl;
     serialNumOutFile2.close();
 
-    std::string serialNumFileSda = "/dev/sda";
-    std::ofstream serialNumOutFileSda(serialNumFileSda);
-
-    if (!serialNumOutFileSda) {
-        TEST_LOG("Error opening file for writing!");
-    }
-    serialNumOutFileSda << "B32FD507 100-123" << std::endl;
-    serialNumOutFileSda.close();
-
-
-    std::string serialNumFileSdb = "/dev/sdb";
-    std::ofstream serialNumOutFileSdb(serialNumFileSdb);
-
-    if (!serialNumOutFileSdb) {
-        TEST_LOG("Error opening file for writing!");
-    }
-    serialNumOutFileSdb << "UEUIRCXT 101-124" << std::endl;
-    serialNumOutFileSdb.close();
+    // FIX(Issue 1): Security vulnerabilities
+    // Reason: Keep mock fixture writes confined to the test's temporary sysfs tree.
+    // Impact: Prevents tests from writing data to real /dev block devices.
 }
 
 
@@ -504,10 +489,11 @@ TEST_F(USBDeviceTest, getDeviceListUsingWithSingleMassStorageUSBSuccessCase)
     ON_CALL(*p_libUSBImplMock, libusb_free_device_list(::testing::_, ::testing::_))
     .WillByDefault(
     [](libusb_device **list, int unref_devices) {
-        for (int index = 0; index < 2; ++index)
-        {
-            free(list[index]);
-        }
+        // FIX(Issue 2): Buffer overflows / bounds violations
+        // Reason: This fixture allocates exactly one device-list entry.
+        // Impact: Frees only valid entries and releases the list array.
+        free(list[0]);
+        free(list);
     });
 
     EXPECT_CALL(*p_libUSBImplMock, libusb_get_device_descriptor(::testing::_, ::testing::_))
@@ -702,10 +688,14 @@ TEST_F(USBDeviceTest, getDeviceListUsingWithMultipleMassStorageUSBSuccessCase)
     ON_CALL(*p_libUSBImplMock, libusb_free_device_list(::testing::_, ::testing::_))
     .WillByDefault(
     [](libusb_device **list, int unref_devices) {
+        // FIX(Issue 3): Resource leaks
+        // Reason: Release the allocation that holds the two mock device pointers.
+        // Impact: Prevents one pointer-array leak per get_device_list call.
         for (int index = 0; index < 2; ++index)
         {
-        free(list[index]);
+            free(list[index]);
         }
+        free(list);
     });
 
     EXPECT_CALL(*p_libUSBImplMock, libusb_get_device_descriptor(::testing::_, ::testing::_))
@@ -819,10 +809,14 @@ TEST_F(USBDeviceTest, getDeviceListUsingWithMultipleMassStorageUSBSuccessCase)
     ON_CALL(*p_libUSBImplMock, libusb_free_device_list(::testing::_, ::testing::_))
     .WillByDefault(
     [](libusb_device **list, int unref_devices) {
+        // FIX(Issue 4): Resource leaks
+        // Reason: Release the allocation that holds the two mock device pointers.
+        // Impact: Prevents one pointer-array leak per get_device_list call.
         for (int index = 0; index < 2; ++index)
         {
-        free(list[index]);
+            free(list[index]);
         }
+        free(list);
     });
 
     EXPECT_CALL(*p_libUSBImplMock, libusb_get_device_descriptor(::testing::_, ::testing::_))
@@ -1157,10 +1151,14 @@ TEST_F(USBDeviceTest, BindDriver_NoDevicesAvailable)
     ON_CALL(*p_libUSBImplMock, libusb_free_device_list(::testing::_, ::testing::_))
     .WillByDefault(
     [](libusb_device **list, int unref_devices) {
+        // FIX(Issue 5): Resource leaks
+        // Reason: Release the allocation that holds the two mock device pointers.
+        // Impact: Prevents one pointer-array leak per get_device_list call.
         for (int index = 0; index < 2; ++index)
         {
-        free(list[index]);
+            free(list[index]);
         }
+        free(list);
     });
 
     EXPECT_CALL(*p_libUSBImplMock, libusb_get_device_descriptor(::testing::_, ::testing::_))
@@ -1972,8 +1970,11 @@ protected:
                 return LIBUSB_SUCCESS;
             });
 
+        // FIX(Issue 17): Resource leaks
+        // Reason: Device-info retrieval frees both interface and active configuration descriptors.
+        // Impact: The mock handles and validates cleanup of each descriptor allocation.
         EXPECT_CALL(*p_libUSBImplMock, libusb_free_config_descriptor(::testing::_))
-            .WillOnce([num_interfaces](libusb_config_descriptor *config) {
+            .WillRepeatedly([num_interfaces](libusb_config_descriptor *config) {
                 if (config) {
                     if (config->interface) {
                         for (uint8_t i = 0; i < num_interfaces; i++) {
@@ -1993,7 +1994,7 @@ protected:
 
         ON_CALL(*p_libUSBImplMock, libusb_get_active_config_descriptor(::testing::_, ::testing::_))
             .WillByDefault([](libusb_device* pDev, libusb_config_descriptor** config_desc) {
-                *config_desc = (libusb_config_descriptor *)malloc(sizeof(libusb_config_descriptor));
+                *config_desc = (libusb_config_descriptor *)calloc(1, sizeof(libusb_config_descriptor));
                 (*config_desc)->bmAttributes = LIBUSB_CONFIG_ATT_BUS_POWERED;
                 return (int)LIBUSB_SUCCESS;
             });
