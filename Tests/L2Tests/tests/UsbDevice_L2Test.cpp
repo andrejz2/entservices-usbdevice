@@ -687,10 +687,11 @@ TEST_F(USBDeviceTest, getDeviceListUsingWithSingleMassStorageUSBComRpcConnection
                 ON_CALL(*p_libUSBApiImplMock, libusb_free_device_list(::testing::_, ::testing::_))
                 .WillByDefault(
                 [](libusb_device **list, int unref_devices) {
-                    for (int index = 0; index < 2; ++index)
-                    {
-                        free(list[index]);
-                    }
+                    // FIX(Issue 6): Buffer overflows / bounds violations
+                    // Reason: This fixture allocates exactly one device-list entry.
+                    // Impact: Frees only valid entries and releases the list array.
+                    free(list[0]);
+                    free(list);
                 });
 
                 EXPECT_CALL(*p_libUSBApiImplMock, libusb_get_device_descriptor(::testing::_, ::testing::_))
@@ -913,10 +914,14 @@ TEST_F(USBDeviceTest, getDeviceListUsingWithMultipleMassStorageUSBComRpcConnecti
                 ON_CALL(*p_libUSBApiImplMock, libusb_free_device_list(::testing::_, ::testing::_))
                 .WillByDefault(
                 [](libusb_device **list, int unref_devices) {
+                    // FIX(Issue 7): Resource leaks
+                    // Reason: Release the allocation that holds the two mock device pointers.
+                    // Impact: Prevents one pointer-array leak per get_device_list call.
                     for (int index = 0; index < 2; ++index)
                     {
-                    free(list[index]);
+                        free(list[index]);
                     }
+                    free(list);
                 });
 
                 EXPECT_CALL(*p_libUSBApiImplMock, libusb_get_device_descriptor(::testing::_, ::testing::_))
@@ -1159,10 +1164,11 @@ TEST_F(USBDeviceTest, bindDriverComRpcConnectionSuccessCase)
                 ON_CALL(*p_libUSBApiImplMock, libusb_free_device_list(::testing::_, ::testing::_))
                 .WillByDefault(
                 [](libusb_device **list, int unref_devices) {
-                    for (int index = 0; index < 2; ++index)
-                    {
-                        free(list[index]);
-                    }
+                    // FIX(Issue 8): Buffer overflows / bounds violations
+                    // Reason: This fixture allocates exactly one device-list entry.
+                    // Impact: Frees only valid entries and releases the list array.
+                    free(list[0]);
+                    free(list);
                 });
 
                 EXPECT_CALL(*p_libUSBApiImplMock, libusb_get_device_address(::testing::_))
@@ -1371,10 +1377,11 @@ TEST_F(USBDeviceTest, unbindDriverComRpcConnectionSuccessCase)
                 ON_CALL(*p_libUSBApiImplMock, libusb_free_device_list(::testing::_, ::testing::_))
                 .WillByDefault(
                 [](libusb_device **list, int unref_devices) {
-                    for (int index = 0; index < 2; ++index)
-                    {
-                        free(list[index]);
-                    }
+                    // FIX(Issue 9): Buffer overflows / bounds violations
+                    // Reason: This fixture allocates exactly one device-list entry.
+                    // Impact: Frees only valid entries and releases the list array.
+                    free(list[0]);
+                    free(list);
                 });
 
                 EXPECT_CALL(*p_libUSBApiImplMock, libusb_get_device_address(::testing::_))
@@ -1561,10 +1568,11 @@ TEST_F(USBDeviceTest, getDeviceInfoComRpcConnectionSuccessCase)
                 ON_CALL(*p_libUSBApiImplMock, libusb_free_device_list(::testing::_, ::testing::_))
                 .WillByDefault(
                 [](libusb_device **list, int unref_devices) {
-                    for (int index = 0; index < 2; ++index)
-                    {
-                        free(list[index]);
-                    }
+                    // FIX(Issue 10): Buffer overflows / bounds violations
+                    // Reason: This fixture allocates exactly one device-list entry.
+                    // Impact: Frees only valid entries and releases the list array.
+                    free(list[0]);
+                    free(list);
                 });
                 EXPECT_CALL(*p_libUSBApiImplMock, libusb_get_device_descriptor(::testing::_, ::testing::_))
                 .WillRepeatedly(
@@ -1818,10 +1826,11 @@ TEST_F(USBDeviceTest, getDeviceInfoComRpcConnectionSuccessCase_ascii)
                 ON_CALL(*p_libUSBApiImplMock, libusb_free_device_list(::testing::_, ::testing::_))
                 .WillByDefault(
                 [](libusb_device **list, int unref_devices) {
-                    for (int index = 0; index < 2; ++index)
-                    {
-                        free(list[index]);
-                    }
+                    // FIX(Issue 11): Buffer overflows / bounds violations
+                    // Reason: This fixture allocates exactly one device-list entry.
+                    // Impact: Frees only valid entries and releases the list array.
+                    free(list[0]);
+                    free(list);
                 });
                 EXPECT_CALL(*p_libUSBApiImplMock, libusb_get_device_descriptor(::testing::_, ::testing::_))
                 .WillRepeatedly(
@@ -2066,10 +2075,11 @@ TEST_F(USBDeviceTest, getDeviceInfoComRpcConnection_libusb_strerror)
                 ON_CALL(*p_libUSBApiImplMock, libusb_free_device_list(::testing::_, ::testing::_))
                 .WillByDefault(
                 [](libusb_device **list, int unref_devices) {
-                    for (int index = 0; index < 2; ++index)
-                    {
-                        free(list[index]);
-                    }
+                    // FIX(Issue 12): Buffer overflows / bounds violations
+                    // Reason: This fixture allocates exactly one device-list entry.
+                    // Impact: Frees only valid entries and releases the list array.
+                    free(list[0]);
+                    free(list);
                 });
                 EXPECT_CALL(*p_libUSBApiImplMock, libusb_get_device_descriptor(::testing::_, ::testing::_))
                 .WillRepeatedly(
@@ -2322,10 +2332,11 @@ TEST_F(USBDeviceTest, getDeviceInfoComRpcConnection_InterfaceDescriptor)
                 ON_CALL(*p_libUSBApiImplMock, libusb_free_device_list(::testing::_, ::testing::_))
                 .WillByDefault(
                 [](libusb_device **list, int unref_devices) {
-                    for (int index = 0; index < 2; ++index)
-                    {
-                        free(list[index]);
-                    }
+                    // FIX(Issue 13): Buffer overflows / bounds violations
+                    // Reason: This fixture allocates exactly one device-list entry.
+                    // Impact: Frees only valid entries and releases the list array.
+                    free(list[0]);
+                    free(list);
                 });
 
                 EXPECT_CALL(*p_libUSBApiImplMock, libusb_get_device_descriptor(::testing::_, ::testing::_))
@@ -2511,5 +2522,4 @@ TEST_F(USBDeviceTest, getDeviceInfoComRpcConnection_InterfaceDescriptor)
     }
     TEST_LOG("** Test Case: getDeviceInfoComRpcConnectionSuccessCase Ended **");
 }
-
 

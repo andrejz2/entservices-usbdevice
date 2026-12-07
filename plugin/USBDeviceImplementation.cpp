@@ -278,12 +278,18 @@ uint32_t USBDeviceImplementation::libUSBInit(void)
     {
         LOGERR ("failed to initialise libusb: %s\n", libusb_strerror((enum libusb_error)retValue));
     }
-    else if(!libusb_has_capability (LIBUSB_CAP_HAS_HOTPLUG))
+    else
+    {
+        _libUSBInitialized = true;
+    }
+
+    if ((LIBUSB_SUCCESS == retValue) && !libusb_has_capability (LIBUSB_CAP_HAS_HOTPLUG))
     {
         LOGERR ("Hotplug capabilities are not supported on this platform\n");
         libusb_exit (NULL);
+        _libUSBInitialized = false;
     }
-    else if (LIBUSB_SUCCESS !=  (retValue = libusb_hotplug_register_callback(NULL,
+    else if ((LIBUSB_SUCCESS == retValue) && (LIBUSB_SUCCESS !=  (retValue = libusb_hotplug_register_callback(NULL,
                                                                              LIBUSB_HOTPLUG_EVENT_DEVICE_ARRIVED, 
                                                                              0, 
                                                                              LIBUSB_HOTPLUG_MATCH_ANY, 
@@ -291,12 +297,13 @@ uint32_t USBDeviceImplementation::libUSBInit(void)
                                                                              LIBUSB_HOTPLUG_MATCH_ANY, 
                                                                              USBDeviceImplementation::libUSBHotPlugCallbackDeviceAttached, 
                                                                              NULL, 
-                                                                             &_hotPlugHandle[0])))
+                                                                             &_hotPlugHandle[0]))))
     {
         LOGERR ("Error registering libUSBHotPlugCallbackDeviceAttached: %s\n", libusb_strerror((enum libusb_error)retValue));
         libusb_exit (NULL);
+        _libUSBInitialized = false;
     }
-    else if (LIBUSB_SUCCESS !=  (retValue = libusb_hotplug_register_callback(NULL,
+    else if ((LIBUSB_SUCCESS == retValue) && (LIBUSB_SUCCESS !=  (retValue = libusb_hotplug_register_callback(NULL,
                                                                              LIBUSB_HOTPLUG_EVENT_DEVICE_LEFT,
                                                                              0,
                                                                              LIBUSB_HOTPLUG_MATCH_ANY,
@@ -304,14 +311,15 @@ uint32_t USBDeviceImplementation::libUSBInit(void)
                                                                              LIBUSB_HOTPLUG_MATCH_ANY,
                                                                              USBDeviceImplementation::libUSBHotPlugCallbackDeviceDetached,
                                                                              NULL,
-                                                                             &_hotPlugHandle[1])))
+                                                                             &_hotPlugHandle[1]))))
     {
         LOGERR ("Error registering libUSBHotPlugCallbackDeviceDetached: %s\n", libusb_strerror((enum libusb_error)retValue));
         libusb_exit (NULL);
+        _libUSBInitialized = false;
     }
-    else if (nullptr == _libUSBDeviceThread)
+    else if ((LIBUSB_SUCCESS == retValue) && (nullptr == _libUSBDeviceThread))
     {
-        _handlingUSBDeviceEvents = true;
+        _handlingUSBDeviceEvents.store(true);
 
         _libUSBDeviceThread = new std::thread(&USBDeviceImplementation::libUSBEventsHandlingThread, USBDeviceImplementation::instance());
 
@@ -323,10 +331,10 @@ uint32_t USBDeviceImplementation::libUSBInit(void)
         else
         {
             LOGERR("libUSBEventsHandlingThread Failed");
-            _handlingUSBDeviceEvents = false;
+            _handlingUSBDeviceEvents.store(false);
         }
     }
-    else
+    else if (LIBUSB_SUCCESS == retValue)
     {
         LOGINFO("libUSBInit Successed");
         status = Core::ERROR_NONE;
@@ -337,10 +345,16 @@ uint32_t USBDeviceImplementation::libUSBInit(void)
 
 void USBDeviceImplementation::libUSBClose(void)
 {
-    _handlingUSBDeviceEvents = false;
+    _handlingUSBDeviceEvents.store(false);
 
-    (void)libusb_hotplug_deregister_callback(NULL, _hotPlugHandle[0]);
-    (void)libusb_hotplug_deregister_callback(NULL, _hotPlugHandle[1]);
+    // FIX(Issue 15): API misuse
+    // Reason: Only release libusb resources after initialization succeeded.
+    // Impact: Avoids deregistering uninitialized handles or exiting an uninitialized context.
+    if (_libUSBInitialized)
+    {
+        (void)libusb_hotplug_deregister_callback(NULL, _hotPlugHandle[0]);
+        (void)libusb_hotplug_deregister_callback(NULL, _hotPlugHandle[1]);
+    }
 
     if (_libUSBDeviceThread)
     {
@@ -352,7 +366,11 @@ void USBDeviceImplementation::libUSBClose(void)
         _libUSBDeviceThread = nullptr;
     }
 
-    (void)libusb_exit(NULL);
+    if (_libUSBInitialized)
+    {
+        (void)libusb_exit(NULL);
+        _libUSBInitialized = false;
+    }
     LOGINFO("libUSBClose Successed");
 }
 
@@ -360,7 +378,7 @@ void USBDeviceImplementation::libUSBEventsHandlingThread(void)
 {
     int retValue = LIBUSB_SUCCESS;
 
-    while (_handlingUSBDeviceEvents)
+    while (_handlingUSBDeviceEvents.load())
     {
         retValue = libusb_handle_events (NULL);
     
@@ -769,7 +787,7 @@ uint32_t USBDeviceImplementation::getUSBExtInfoStructFromDeviceDescriptor(libusb
 uint32_t USBDeviceImplementation::getUSBDeviceInfoStructFromDeviceDescriptor(libusb_device *pDev, Exchange::IUSBDevice::USBDeviceInfo *pUSBDeviceInfo)
 {
     struct libusb_device_descriptor desc = {0};
-    libusb_config_descriptor *config_desc;
+    libusb_config_descriptor *config_desc = nullptr;
     char deviceName[16] = {0}; 
     uint32_t status = Core::ERROR_GENERAL;
     int retValue = LIBUSB_SUCCESS;
@@ -817,7 +835,7 @@ uint32_t USBDeviceImplementation::getUSBDeviceInfoStructFromDeviceDescriptor(lib
             pUSBDeviceInfo->protocol = desc.bDeviceProtocol;
             pUSBDeviceInfo->busSpeed = (Exchange::IUSBDevice::USBDeviceSpeed)libusb_get_device_speed(pDev);
 
-            if (LIBUSB_SUCCESS == (retValue = libusb_get_active_config_descriptor ( pDev, &config_desc )))
+            if (LIBUSB_SUCCESS == (retValue = libusb_get_active_config_descriptor ( pDev, &config_desc )) && (nullptr != config_desc))
             {
                 if (config_desc->bmAttributes & LIBUSB_CONFIG_ATT_SELF_POWERED )
                 {
@@ -829,6 +847,10 @@ uint32_t USBDeviceImplementation::getUSBDeviceInfoStructFromDeviceDescriptor(lib
                     pUSBDeviceInfo->deviceStatus = WPEFramework::Exchange::IUSBDevice::USBDeviceStatus::DEVICE_STATUS_ACTIVE;
                 }
                 LOGINFO("bmAttributes: %u",config_desc->bmAttributes);
+                // FIX(Issue 17): Resource leaks
+                // Reason: libusb allocates the active configuration descriptor for the caller.
+                // Impact: Releases the descriptor once its attributes have been consumed.
+                libusb_free_config_descriptor(config_desc);
             }
             else
             {
@@ -1017,37 +1039,44 @@ void USBDeviceImplementation::dispatchEvent(Event event, Exchange::IUSBDevice::U
 
 void USBDeviceImplementation::Dispatch(Event event, const Exchange::IUSBDevice::USBDevice usbDevice)
 {
+     std::list<Exchange::IUSBDevice::INotification*> notifications;
      _adminLock.Lock();
+     notifications = _usbDeviceNotification;
+     for (auto* notification : notifications)
+     {
+         notification->AddRef();
+     }
+     _adminLock.Unlock();
 
-     std::list<Exchange::IUSBDevice::INotification*>::const_iterator index(_usbDeviceNotification.begin());
-
+     // FIX(Issue 19): Concurrency race conditions
+     // Reason: Do not invoke external notification handlers while holding the registration lock.
+     // Impact: Allows handlers to unregister/re-enter safely while temporary references preserve lifetime.
      switch(event) {
          case USBDEVICE_HOTPLUG_EVENT_DEVICE_ARRIVED:
             LOGINFO("USBDEVICE_HOTPLUG_EVENT_DEVICE_ARRIVED Received");
-             while (index != _usbDeviceNotification.end())
+             for (auto* notification : notifications)
              {
                  LOGINFO("Call OnDevicePluggedIn");
-
-                 (*index)->OnDevicePluggedIn(usbDevice);
-                 ++index;
+                 notification->OnDevicePluggedIn(usbDevice);
              }
         break;
 
          case USBDEVICE_HOTPLUG_EVENT_DEVICE_LEFT:
             LOGINFO("USBDEVICE_HOTPLUG_EVENT_DEVICE_LEFT Received");
-             while (index != _usbDeviceNotification.end())
+             for (auto* notification : notifications)
              {
                  LOGINFO("Call OnDevicePluggedOut");
-                 (*index)->OnDevicePluggedOut(usbDevice);
-                 ++index;
+                 notification->OnDevicePluggedOut(usbDevice);
              }
         break;
 
         default:
              break;
      }
-
-     _adminLock.Unlock();
+     for (auto* notification : notifications)
+     {
+         notification->Release();
+     }
 }
 
 Core::hresult USBDeviceImplementation::GetDeviceList(IUSBDeviceIterator*& devices) const
@@ -1133,7 +1162,10 @@ Core::hresult USBDeviceImplementation::GetDeviceInfo(const string &deviceName, U
                 uint8_t portPath[8] = {0}; // Maximum 8 levels (depends on USB architecture)
 
                 status = USBDeviceImplementation::instance()->getUSBDeviceInfoStructFromDeviceDescriptor(devs[index], &deviceInfo);
-                if (Core::ERROR_NONE != status)
+                // FIX(Issue 18): Logic defects
+                // Reason: Parent and device-level metadata is meaningful only after descriptor retrieval succeeds.
+                // Impact: Populates metadata on success and keeps failure diagnostics on the error path.
+                if (Core::ERROR_NONE == status)
                 {
                     deviceInfo.deviceLevel = libusb_get_port_numbers(devs[index], portPath, sizeof(portPath));
                     if ( 1 < deviceInfo.deviceLevel )

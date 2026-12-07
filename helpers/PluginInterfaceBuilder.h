@@ -67,8 +67,14 @@ namespace Plugin {
         PluginInterfaceRef& operator=(PluginInterfaceRef&& other)
         {
             if (this != &other) {
+                // FIX(Issue 14): Memory leaks
+                // Reason: Release any interface already owned by this reference before overwriting it.
+                // Impact: Transfers the owned interface without leaking or leaving stale ownership metadata.
+                Reset();
                 _interface = other._interface;
+                _service = other._service;
                 other._interface = nullptr;
+                other._service = nullptr;
             }
             return *this;
         }
