@@ -504,10 +504,14 @@ TEST_F(USBDeviceTest, getDeviceListUsingWithSingleMassStorageUSBSuccessCase)
     ON_CALL(*p_libUSBImplMock, libusb_free_device_list(::testing::_, ::testing::_))
     .WillByDefault(
     [](libusb_device **list, int unref_devices) {
-        for (int index = 0; index < 2; ++index)
+        // FIX(Issue 1): Buffer overflows / bounds violations; Resource leaks
+        // Reason: The mock owns one device pointer and one pointer array.
+        // Impact: Avoids reading past the allocation and releases both allocations.
+        for (int index = 0; index < 1; ++index)
         {
             free(list[index]);
         }
+        free(list);
     });
 
     EXPECT_CALL(*p_libUSBImplMock, libusb_get_device_descriptor(::testing::_, ::testing::_))
@@ -702,10 +706,14 @@ TEST_F(USBDeviceTest, getDeviceListUsingWithMultipleMassStorageUSBSuccessCase)
     ON_CALL(*p_libUSBImplMock, libusb_free_device_list(::testing::_, ::testing::_))
     .WillByDefault(
     [](libusb_device **list, int unref_devices) {
+        // FIX(Issue 2): Resource leaks
+        // Reason: The mock allocated a separate array for its two device pointers.
+        // Impact: Releases the array after releasing the entries.
         for (int index = 0; index < 2; ++index)
         {
         free(list[index]);
         }
+        free(list);
     });
 
     EXPECT_CALL(*p_libUSBImplMock, libusb_get_device_descriptor(::testing::_, ::testing::_))
@@ -819,10 +827,14 @@ TEST_F(USBDeviceTest, getDeviceListUsingWithMultipleMassStorageUSBSuccessCase)
     ON_CALL(*p_libUSBImplMock, libusb_free_device_list(::testing::_, ::testing::_))
     .WillByDefault(
     [](libusb_device **list, int unref_devices) {
+        // FIX(Issue 3): Resource leaks
+        // Reason: The mock allocated a separate array for its two device pointers.
+        // Impact: Releases the array after releasing the entries.
         for (int index = 0; index < 2; ++index)
         {
         free(list[index]);
         }
+        free(list);
     });
 
     EXPECT_CALL(*p_libUSBImplMock, libusb_get_device_descriptor(::testing::_, ::testing::_))
@@ -1157,10 +1169,14 @@ TEST_F(USBDeviceTest, BindDriver_NoDevicesAvailable)
     ON_CALL(*p_libUSBImplMock, libusb_free_device_list(::testing::_, ::testing::_))
     .WillByDefault(
     [](libusb_device **list, int unref_devices) {
+        // FIX(Issue 4): Resource leaks
+        // Reason: The mock allocated a separate array for its two device pointers.
+        // Impact: Releases the array after releasing the entries.
         for (int index = 0; index < 2; ++index)
         {
         free(list[index]);
         }
+        free(list);
     });
 
     EXPECT_CALL(*p_libUSBImplMock, libusb_get_device_descriptor(::testing::_, ::testing::_))
@@ -1973,7 +1989,10 @@ protected:
             });
 
         EXPECT_CALL(*p_libUSBImplMock, libusb_free_config_descriptor(::testing::_))
-            .WillOnce([num_interfaces](libusb_config_descriptor *config) {
+            // FIX(Issue 17): Resource leaks
+            // Reason: Device-info retrieval now releases its active descriptor in addition to the interface descriptor.
+            // Impact: Both mock-owned descriptors are safely freed when production code releases them.
+            .WillRepeatedly([num_interfaces](libusb_config_descriptor *config) {
                 if (config) {
                     if (config->interface) {
                         for (uint8_t i = 0; i < num_interfaces; i++) {
@@ -1993,7 +2012,7 @@ protected:
 
         ON_CALL(*p_libUSBImplMock, libusb_get_active_config_descriptor(::testing::_, ::testing::_))
             .WillByDefault([](libusb_device* pDev, libusb_config_descriptor** config_desc) {
-                *config_desc = (libusb_config_descriptor *)malloc(sizeof(libusb_config_descriptor));
+                *config_desc = (libusb_config_descriptor *)calloc(1, sizeof(libusb_config_descriptor));
                 (*config_desc)->bmAttributes = LIBUSB_CONFIG_ATT_BUS_POWERED;
                 return (int)LIBUSB_SUCCESS;
             });
