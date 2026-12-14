@@ -60,9 +60,12 @@ namespace Utils
 
             // get rid of const for t2_event_s
             char* error = strdup(message.c_str());
-            t2_event_s((char *)"THUNDER_ERROR", error);
+            // FIX(Issue 15): Incorrect error handling
+            // Reason: strdup can fail and return nullptr.
+            // Impact: Avoids passing a null message to the telemetry API.
             if (error)
             {
+                t2_event_s((char *)"THUNDER_ERROR", error);
                 free(error);
             }
 #endif

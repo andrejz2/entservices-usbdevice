@@ -646,7 +646,19 @@ uint32_t USBDeviceImplementation::getUSBExtInfoStructFromDeviceDescriptor(libusb
     {
         LOGERR ("Error libusb_open: %s", libusb_strerror((enum libusb_error)retValue));
     }
-    else if (4 < (retValue = libusb_get_string_descriptor(devHandle, 0, 0, (unsigned char*)langBuff, sizeof(langBuff))))
+    else if ((retValue = libusb_get_string_descriptor(devHandle, 0, 0, (unsigned char*)langBuff, sizeof(langBuff))) < 0 ||
+             retValue < 4 ||
+             langBuff[1] != LIBUSB_DT_STRING ||
+             langBuff[0] < 4 ||
+             langBuff[0] > retValue ||
+             ((langBuff[0] - 2) % 2) != 0)
+    {
+        // FIX(Issue 16): Buffer overflows / bounds violations
+        // Reason: A failed or malformed descriptor must not be used to calculate a language count.
+        // Impact: Prevents underflowed counts and out-of-bounds reads from langBuff.
+        LOGERR("Invalid USB language descriptor response");
+    }
+    else if (4 < retValue)
     {
         LOGINFO("SerialNumber:%d,Manufacturer:%d,Product:%d", pDesc->iSerialNumber,pDesc->iManufacturer,pDesc->iProduct);
         if (Core::ERROR_NONE != (status = getUSBDescriptorValue(devHandle, 0, pDesc->iManufacturer, pUSBDeviceInfo->productInfo1.manufacturer)))
@@ -769,7 +781,7 @@ uint32_t USBDeviceImplementation::getUSBExtInfoStructFromDeviceDescriptor(libusb
 uint32_t USBDeviceImplementation::getUSBDeviceInfoStructFromDeviceDescriptor(libusb_device *pDev, Exchange::IUSBDevice::USBDeviceInfo *pUSBDeviceInfo)
 {
     struct libusb_device_descriptor desc = {0};
-    libusb_config_descriptor *config_desc;
+    libusb_config_descriptor *config_desc = nullptr;
     char deviceName[16] = {0}; 
     uint32_t status = Core::ERROR_GENERAL;
     int retValue = LIBUSB_SUCCESS;
@@ -834,6 +846,13 @@ uint32_t USBDeviceImplementation::getUSBDeviceInfoStructFromDeviceDescriptor(lib
             {
                 pUSBDeviceInfo->deviceStatus = WPEFramework::Exchange::IUSBDevice::USBDeviceStatus::DEVICE_STATUS_NO_DEVICE_CONNECTED;
                 LOGERR("Error libusb_get_active_config_descriptor: %s", libusb_strerror((enum libusb_error)retValue));
+            }
+            // FIX(Issue 17): Resource leaks
+            // Reason: libusb allocates the active configuration descriptor on success.
+            // Impact: Releases the descriptor once bmAttributes have been consumed.
+            if (config_desc != nullptr)
+            {
+                libusb_free_config_descriptor(config_desc);
             }
             if (Core::ERROR_NONE != (status = getUSBExtInfoStructFromDeviceDescriptor(pDev, &desc, pUSBDeviceInfo)))
             {
@@ -1017,37 +1036,38 @@ void USBDeviceImplementation::dispatchEvent(Event event, Exchange::IUSBDevice::U
 
 void USBDeviceImplementation::Dispatch(Event event, const Exchange::IUSBDevice::USBDevice usbDevice)
 {
-     _adminLock.Lock();
+    std::vector<Exchange::IUSBDevice::INotification*> notifications;
 
-     std::list<Exchange::IUSBDevice::INotification*>::const_iterator index(_usbDeviceNotification.begin());
+    // FIX(Issue 18): Concurrency race conditions
+    // Reason: Calling subscribers while holding _adminLock can deadlock on reentrant unregister.
+    // Impact: References preserve listener lifetime while callbacks run outside the list lock.
+    _adminLock.Lock();
+    notifications.assign(_usbDeviceNotification.begin(), _usbDeviceNotification.end());
+    for (auto* notification : notifications)
+    {
+        notification->AddRef();
+    }
+    _adminLock.Unlock();
 
-     switch(event) {
-         case USBDEVICE_HOTPLUG_EVENT_DEVICE_ARRIVED:
-            LOGINFO("USBDEVICE_HOTPLUG_EVENT_DEVICE_ARRIVED Received");
-             while (index != _usbDeviceNotification.end())
-             {
-                 LOGINFO("Call OnDevicePluggedIn");
-
-                 (*index)->OnDevicePluggedIn(usbDevice);
-                 ++index;
-             }
-        break;
-
-         case USBDEVICE_HOTPLUG_EVENT_DEVICE_LEFT:
-            LOGINFO("USBDEVICE_HOTPLUG_EVENT_DEVICE_LEFT Received");
-             while (index != _usbDeviceNotification.end())
-             {
-                 LOGINFO("Call OnDevicePluggedOut");
-                 (*index)->OnDevicePluggedOut(usbDevice);
-                 ++index;
-             }
-        break;
-
-        default:
-             break;
-     }
-
-     _adminLock.Unlock();
+    for (auto* notification : notifications)
+    {
+        switch (event)
+        {
+            case USBDEVICE_HOTPLUG_EVENT_DEVICE_ARRIVED:
+                LOGINFO("USBDEVICE_HOTPLUG_EVENT_DEVICE_ARRIVED Received");
+                LOGINFO("Call OnDevicePluggedIn");
+                notification->OnDevicePluggedIn(usbDevice);
+                break;
+            case USBDEVICE_HOTPLUG_EVENT_DEVICE_LEFT:
+                LOGINFO("USBDEVICE_HOTPLUG_EVENT_DEVICE_LEFT Received");
+                LOGINFO("Call OnDevicePluggedOut");
+                notification->OnDevicePluggedOut(usbDevice);
+                break;
+            default:
+                break;
+        }
+        notification->Release();
+    }
 }
 
 Core::hresult USBDeviceImplementation::GetDeviceList(IUSBDeviceIterator*& devices) const
@@ -1133,7 +1153,10 @@ Core::hresult USBDeviceImplementation::GetDeviceInfo(const string &deviceName, U
                 uint8_t portPath[8] = {0}; // Maximum 8 levels (depends on USB architecture)
 
                 status = USBDeviceImplementation::instance()->getUSBDeviceInfoStructFromDeviceDescriptor(devs[index], &deviceInfo);
-                if (Core::ERROR_NONE != status)
+                // FIX(Issue 19): Logic defects
+                // Reason: Parent metadata is valid only after the device information query succeeds.
+                // Impact: Populates deviceLevel and parentId on successful requests instead of failures.
+                if (Core::ERROR_NONE == status)
                 {
                     deviceInfo.deviceLevel = libusb_get_port_numbers(devs[index], portPath, sizeof(portPath));
                     if ( 1 < deviceInfo.deviceLevel )
