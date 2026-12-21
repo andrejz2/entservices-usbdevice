@@ -54,6 +54,24 @@ using namespace WPEFramework;
 #define LIBUSB_CONFIG_ATT_BUS_POWERED 0x80
 namespace {
 const string callSign = _T("USBDevice");
+
+// FIX(Issue 8): Buffer overflows / bounds violations
+// Reason: Cleanup is limited to the number of devices allocated by each mock.
+// Impact: Prevents reading or freeing beyond the pointer array.
+// FIX(Issue 9): Resource leaks
+// Reason: The mock owns the pointer array in addition to its device entries.
+// Impact: Releases both the device entries and their containing array.
+void freeMockDeviceList(libusb_device** list, int deviceCount)
+{
+    if (list != nullptr)
+    {
+        for (int index = 0; index < deviceCount; ++index)
+        {
+            free(list[index]);
+        }
+        free(list);
+    }
+}
 }
 
 class USBDeviceTest : public ::testing::Test {
@@ -504,10 +522,7 @@ TEST_F(USBDeviceTest, getDeviceListUsingWithSingleMassStorageUSBSuccessCase)
     ON_CALL(*p_libUSBImplMock, libusb_free_device_list(::testing::_, ::testing::_))
     .WillByDefault(
     [](libusb_device **list, int unref_devices) {
-        for (int index = 0; index < 2; ++index)
-        {
-            free(list[index]);
-        }
+        freeMockDeviceList(list, 1);
     });
 
     EXPECT_CALL(*p_libUSBImplMock, libusb_get_device_descriptor(::testing::_, ::testing::_))
@@ -702,10 +717,7 @@ TEST_F(USBDeviceTest, getDeviceListUsingWithMultipleMassStorageUSBSuccessCase)
     ON_CALL(*p_libUSBImplMock, libusb_free_device_list(::testing::_, ::testing::_))
     .WillByDefault(
     [](libusb_device **list, int unref_devices) {
-        for (int index = 0; index < 2; ++index)
-        {
-        free(list[index]);
-        }
+        freeMockDeviceList(list, 2);
     });
 
     EXPECT_CALL(*p_libUSBImplMock, libusb_get_device_descriptor(::testing::_, ::testing::_))
@@ -819,10 +831,7 @@ TEST_F(USBDeviceTest, getDeviceListUsingWithMultipleMassStorageUSBSuccessCase)
     ON_CALL(*p_libUSBImplMock, libusb_free_device_list(::testing::_, ::testing::_))
     .WillByDefault(
     [](libusb_device **list, int unref_devices) {
-        for (int index = 0; index < 2; ++index)
-        {
-        free(list[index]);
-        }
+        freeMockDeviceList(list, 2);
     });
 
     EXPECT_CALL(*p_libUSBImplMock, libusb_get_device_descriptor(::testing::_, ::testing::_))
@@ -1157,10 +1166,7 @@ TEST_F(USBDeviceTest, BindDriver_NoDevicesAvailable)
     ON_CALL(*p_libUSBImplMock, libusb_free_device_list(::testing::_, ::testing::_))
     .WillByDefault(
     [](libusb_device **list, int unref_devices) {
-        for (int index = 0; index < 2; ++index)
-        {
-        free(list[index]);
-        }
+        freeMockDeviceList(list, 2);
     });
 
     EXPECT_CALL(*p_libUSBImplMock, libusb_get_device_descriptor(::testing::_, ::testing::_))
