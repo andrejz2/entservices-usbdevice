@@ -311,7 +311,7 @@ uint32_t USBDeviceImplementation::libUSBInit(void)
     }
     else if (nullptr == _libUSBDeviceThread)
     {
-        _handlingUSBDeviceEvents = true;
+        _handlingUSBDeviceEvents.store(true);
 
         _libUSBDeviceThread = new std::thread(&USBDeviceImplementation::libUSBEventsHandlingThread, USBDeviceImplementation::instance());
 
@@ -323,7 +323,7 @@ uint32_t USBDeviceImplementation::libUSBInit(void)
         else
         {
             LOGERR("libUSBEventsHandlingThread Failed");
-            _handlingUSBDeviceEvents = false;
+            _handlingUSBDeviceEvents.store(false);
         }
     }
     else
@@ -337,7 +337,7 @@ uint32_t USBDeviceImplementation::libUSBInit(void)
 
 void USBDeviceImplementation::libUSBClose(void)
 {
-    _handlingUSBDeviceEvents = false;
+    _handlingUSBDeviceEvents.store(false);
 
     (void)libusb_hotplug_deregister_callback(NULL, _hotPlugHandle[0]);
     (void)libusb_hotplug_deregister_callback(NULL, _hotPlugHandle[1]);
@@ -360,7 +360,7 @@ void USBDeviceImplementation::libUSBEventsHandlingThread(void)
 {
     int retValue = LIBUSB_SUCCESS;
 
-    while (_handlingUSBDeviceEvents)
+    while (_handlingUSBDeviceEvents.load())
     {
         retValue = libusb_handle_events (NULL);
     
@@ -583,16 +583,21 @@ uint32_t USBDeviceImplementation::getUSBDescriptorValue(libusb_device_handle *ha
             }
             else
             {
-                stringDescriptor = string(reinterpret_cast<char*>(descBuf));
+                // FIX(Issue 3): Buffer overflows / bounds violations
+                // Reason: libusb returns a byte count and does not promise NUL termination.
+                // Impact: Length-bounded construction prevents reading past the descriptor buffer.
+                stringDescriptor.assign(reinterpret_cast<char*>(descBuf), static_cast<size_t>(retValue));
                 status = Core::ERROR_NONE;
             }
             LOGERR("languageID: %u, libusb_get_string_descriptor failed: %s", languageID, libusb_strerror((enum libusb_error)retValue));
         }
-        else if (descBuf[1] != LIBUSB_DT_STRING)
-        {
-            LOGERR("String descriptor not received");
-        }
-        else if (descBuf[0] > static_cast<unsigned>(retValue))
+        // FIX(Issue 4): Buffer overflows / bounds violations
+        // Reason: Reject malformed descriptor lengths before reading UTF-16 code units.
+        // Impact: Prevents the final code-unit read from crossing the descriptor boundary.
+        else if (descBuf[1] != LIBUSB_DT_STRING ||
+                 descBuf[0] < USB_STRING_DESC_HEADER_LENGTH ||
+                 descBuf[0] > static_cast<unsigned>(retValue) ||
+                 ((descBuf[0] - USB_STRING_DESC_HEADER_LENGTH) % 2) != 0)
         {
             LOGERR("String descriptor not received correctly");
         }
@@ -646,7 +651,18 @@ uint32_t USBDeviceImplementation::getUSBExtInfoStructFromDeviceDescriptor(libusb
     {
         LOGERR ("Error libusb_open: %s", libusb_strerror((enum libusb_error)retValue));
     }
-    else if (4 < (retValue = libusb_get_string_descriptor(devHandle, 0, 0, (unsigned char*)langBuff, sizeof(langBuff))))
+    else if ((retValue = libusb_get_string_descriptor(devHandle, 0, 0, (unsigned char*)langBuff, sizeof(langBuff))) < 0 ||
+             langBuff[1] != LIBUSB_DT_STRING ||
+             langBuff[0] < 4 ||
+             langBuff[0] > static_cast<unsigned>(retValue) ||
+             ((langBuff[0] - 2) % 2) != 0)
+    {
+        // FIX(Issue 5): Buffer overflows / bounds violations
+        // Reason: Validate the language descriptor before deriving its language count.
+        // Impact: Invalid lengths cannot underflow the count or index beyond langBuff.
+        LOGERR("Invalid USB language descriptor");
+    }
+    else if (4 < retValue)
     {
         LOGINFO("SerialNumber:%d,Manufacturer:%d,Product:%d", pDesc->iSerialNumber,pDesc->iManufacturer,pDesc->iProduct);
         if (Core::ERROR_NONE != (status = getUSBDescriptorValue(devHandle, 0, pDesc->iManufacturer, pUSBDeviceInfo->productInfo1.manufacturer)))
@@ -829,6 +845,10 @@ uint32_t USBDeviceImplementation::getUSBDeviceInfoStructFromDeviceDescriptor(lib
                     pUSBDeviceInfo->deviceStatus = WPEFramework::Exchange::IUSBDevice::USBDeviceStatus::DEVICE_STATUS_ACTIVE;
                 }
                 LOGINFO("bmAttributes: %u",config_desc->bmAttributes);
+                // FIX(Issue 6): Resource leaks
+                // Reason: libusb allocates this descriptor for the caller.
+                // Impact: Releases the configuration descriptor after its attributes are consumed.
+                libusb_free_config_descriptor(config_desc);
             }
             else
             {
@@ -1133,7 +1153,10 @@ Core::hresult USBDeviceImplementation::GetDeviceInfo(const string &deviceName, U
                 uint8_t portPath[8] = {0}; // Maximum 8 levels (depends on USB architecture)
 
                 status = USBDeviceImplementation::instance()->getUSBDeviceInfoStructFromDeviceDescriptor(devs[index], &deviceInfo);
-                if (Core::ERROR_NONE != status)
+                // FIX(Issue 7): Logic defects
+                // Reason: Device metadata is valid only when descriptor lookup succeeds.
+                // Impact: Successful queries populate device level/parent data; failures are logged.
+                if (Core::ERROR_NONE == status)
                 {
                     deviceInfo.deviceLevel = libusb_get_port_numbers(devs[index], portPath, sizeof(portPath));
                     if ( 1 < deviceInfo.deviceLevel )

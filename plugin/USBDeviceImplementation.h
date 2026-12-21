@@ -23,6 +23,7 @@
 #include <interfaces/Ids.h>
 #include <interfaces/IUSBDevice.h>
 #include "tracing/Logging.h"
+#include <atomic>
 #include <vector>
 #include <thread>
 #include <fstream>
@@ -161,7 +162,10 @@ namespace Plugin {
         mutable Core::CriticalSection _adminLock;
         std::thread *_libUSBDeviceThread;
         std::list<Exchange::IUSBDevice::INotification*> _usbDeviceNotification;
-        bool _handlingUSBDeviceEvents;
+        // FIX(Issue 2): Concurrency race conditions
+        // Reason: The event thread and shutdown path access this flag concurrently.
+        // Impact: Atomic access removes the unsynchronized read/write data race.
+        std::atomic<bool> _handlingUSBDeviceEvents;
         libusb_hotplug_callback_handle _hotPlugHandle[2];
 
         friend class Job;
